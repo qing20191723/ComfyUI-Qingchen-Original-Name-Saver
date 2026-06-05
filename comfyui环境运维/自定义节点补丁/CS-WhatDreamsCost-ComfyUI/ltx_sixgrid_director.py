@@ -65,9 +65,11 @@ def _image_segment_count(timeline):
     ])
 
 
-def _normalize_grid_crop(value):
+def _normalize_grid_crop(value, cell_w=1, cell_h=1):
     if not isinstance(value, dict):
         value = {}
+    aspect = value.get("aspect", "portrait")
+    target_ratio = (16.0 / 9.0) if aspect in ("landscape", "16:9") else (9.0 / 16.0)
     x = _to_float(value.get("x"), 0.012)
     y = _to_float(value.get("y"), 0.012)
     w = _to_float(value.get("w"), 0.976)
@@ -76,6 +78,27 @@ def _normalize_grid_crop(value):
     y = max(0.0, min(0.98, y))
     w = max(0.01, min(1.0 - x, w))
     h = max(0.01, min(1.0 - y, h))
+
+    # Force platform-safe crops. Pixel ratio is (w * cell_w) / (h * cell_h).
+    cell_w = max(1.0, float(cell_w or 1))
+    cell_h = max(1.0, float(cell_h or 1))
+    normalized_ratio = target_ratio * cell_h / cell_w
+    cx = max(0.0, min(1.0, x + w / 2.0))
+    cy = max(0.0, min(1.0, y + h / 2.0))
+    max_w_at_center = max(0.01, 2.0 * min(cx, 1.0 - cx))
+    max_h_at_center = max(0.01, 2.0 * min(cy, 1.0 - cy))
+    max_w = min(max_w_at_center, max_h_at_center * normalized_ratio)
+    requested_w = max(w, h * normalized_ratio)
+    w = max(0.01, min(max_w, requested_w))
+    h = w / normalized_ratio
+    if h > max_h_at_center:
+        h = max_h_at_center
+        w = h * normalized_ratio
+    edge_inset_scale = 0.985
+    w *= edge_inset_scale
+    h *= edge_inset_scale
+    x = max(0.0, min(1.0 - w, cx - w / 2.0))
+    y = max(0.0, min(1.0 - h, cy - h / 2.0))
     return x, y, w, h
 
 
@@ -114,7 +137,7 @@ def _split_single_six_grid_image(storyboard_images, timeline_or_count, cols=3, r
         y1 = min(int(height), y0 + cell_h)
 
         seg = segments[idx] if idx < len(segments) else {}
-        cx, cy, cw, ch = _normalize_grid_crop(seg.get("gridCrop"))
+        cx, cy, cw, ch = _normalize_grid_crop(seg.get("gridCrop"), x1 - x0, y1 - y0)
         crop_x0 = min(x1 - 1, x0 + int(round((x1 - x0) * cx)))
         crop_y0 = min(y1 - 1, y0 + int(round((y1 - y0) * cy)))
         crop_x1 = max(crop_x0 + 1, x0 + int(round((x1 - x0) * (cx + cw))))

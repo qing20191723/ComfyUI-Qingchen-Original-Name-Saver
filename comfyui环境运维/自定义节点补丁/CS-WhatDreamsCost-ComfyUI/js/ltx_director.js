@@ -69,6 +69,8 @@ const ZH = {
   showWidgets: "\u663e\u793a\u8282\u70b9\u53c2\u6570",
   cropStoryboard: "\u88c1\u526a\u753b\u9762",
   resetCrop: "\u91cd\u7f6e",
+  cropPortrait: "\u7ad6\u5c4f 9:16",
+  cropLandscape: "\u6a2a\u5c4f 16:9",
   cropLeft: "\u5de6",
   cropTop: "\u4e0a",
   cropRight: "\u53f3",
@@ -676,6 +678,28 @@ const STYLES = `
     color: #bbb;
     font-weight: 600;
   }
+  .pr-crop-aspect-toggle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+  }
+  .pr-crop-aspect-btn {
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid #333;
+    border-radius: 4px;
+    background: #181818;
+    color: #bbb;
+    font-size: 11px;
+    line-height: 22px;
+    cursor: pointer;
+  }
+  .pr-crop-aspect-btn.active {
+    border-color: #5cff9d;
+    color: #111;
+    background: #5cff9d;
+  }
   .pr-crop-canvas {
     width: 100%;
     max-width: 100%;
@@ -689,7 +713,7 @@ const STYLES = `
     display: block;
   }
   .pr-crop-fields {
-    display: grid;
+    display: none;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 6px;
   }
@@ -1188,12 +1212,22 @@ function prSixGridSourceKey(source) {
 }
 
 function prDefaultSixGridCrop() {
-  return { x: 0.012, y: 0.012, w: 0.976, h: 0.976 };
+  return { x: 0.012, y: 0.012, w: 0.976, h: 0.976, aspect: "portrait" };
+}
+
+const SIX_GRID_CROP_ASPECTS = {
+  portrait: { label: ZH.cropPortrait, ratio: 9 / 16 },
+  landscape: { label: ZH.cropLandscape, ratio: 16 / 9 },
+};
+
+function prNormalizeCropAspect(value) {
+  return value === "landscape" || value === "16:9" ? "landscape" : "portrait";
 }
 
 function prNormalizeGridCrop(crop) {
   const base = prDefaultSixGridCrop();
   const raw = crop && typeof crop === "object" ? crop : base;
+  const aspect = prNormalizeCropAspect(raw.aspect ?? base.aspect);
   let x = Number(raw.x ?? base.x);
   let y = Number(raw.y ?? base.y);
   let w = Number(raw.w ?? base.w);
@@ -1206,7 +1240,38 @@ function prNormalizeGridCrop(crop) {
   y = clamp(y, 0, 0.98);
   w = clamp(w, 0.01, 1 - x);
   h = clamp(h, 0.01, 1 - y);
-  return { x, y, w, h };
+  return { x, y, w, h, aspect };
+}
+
+function prConstrainGridCropToAspect(crop, cell) {
+  const normalized = prNormalizeGridCrop(crop);
+  if (!cell?.w || !cell?.h) return normalized;
+  const aspect = prNormalizeCropAspect(normalized.aspect);
+  const targetRatio = SIX_GRID_CROP_ASPECTS[aspect].ratio;
+  const normalizedRatio = targetRatio * cell.h / cell.w;
+  let cx = clamp(normalized.x + normalized.w / 2, 0, 1);
+  let cy = clamp(normalized.y + normalized.h / 2, 0, 1);
+  const maxWAtCenter = Math.max(0.01, 2 * Math.min(cx, 1 - cx));
+  const maxHAtCenter = Math.max(0.01, 2 * Math.min(cy, 1 - cy));
+  const maxW = Math.min(maxWAtCenter, maxHAtCenter * normalizedRatio);
+  const maxH = maxW / normalizedRatio;
+  const requestedW = Math.max(normalized.w, normalized.h * normalizedRatio);
+  let w = clamp(requestedW, 0.01, maxW);
+  let h = w / normalizedRatio;
+  if (h > maxH) {
+    h = maxH;
+    w = h * normalizedRatio;
+  }
+  const edgeInsetScale = 0.985;
+  w *= edgeInsetScale;
+  h *= edgeInsetScale;
+  return {
+    x: clamp(cx - w / 2, 0, 1 - w),
+    y: clamp(cy - h / 2, 0, 1 - h),
+    w,
+    h,
+    aspect,
+  };
 }
 
 // --- Data Models ---
@@ -1810,11 +1875,28 @@ class TimelineEditor {
     const cropTitle = document.createElement("div");
     cropTitle.className = "pr-crop-title";
     cropTitle.textContent = ZH.cropStoryboard;
+    this.cropAspectButtons = {};
+    const cropAspectToggle = document.createElement("div");
+    cropAspectToggle.className = "pr-crop-aspect-toggle";
+    for (const [key, cfg] of Object.entries(SIX_GRID_CROP_ASPECTS)) {
+      const btn = document.createElement("button");
+      btn.className = "pr-crop-aspect-btn";
+      btn.type = "button";
+      btn.textContent = cfg.label;
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.setSelectedGridCropAspect(key);
+      });
+      cropAspectToggle.appendChild(btn);
+      this.cropAspectButtons[key] = btn;
+    }
     const cropResetBtn = document.createElement("button");
     cropResetBtn.className = "pr-btn";
     cropResetBtn.textContent = ZH.resetCrop;
     cropResetBtn.addEventListener("click", () => this.resetSelectedGridCrop());
     cropToolbar.appendChild(cropTitle);
+    cropToolbar.appendChild(cropAspectToggle);
     cropToolbar.appendChild(cropResetBtn);
     this.cropCanvas = document.createElement("canvas");
     this.cropCanvas.className = "pr-crop-canvas";
@@ -2829,16 +2911,53 @@ class TimelineEditor {
   ensureSelectedGridCrop() {
     const seg = this.getSelectedStoryboardSegment();
     if (!seg) return null;
-    seg.gridCrop = prNormalizeGridCrop(seg.gridCrop);
+    const cell = this.getSelectedGridCell();
+    seg.gridCrop = prConstrainGridCropToAspect(seg.gridCrop, cell);
     return seg.gridCrop;
+  }
+
+  setSelectedGridCropAspect(aspect) {
+    const seg = this.getSelectedStoryboardSegment();
+    if (!seg) return;
+    const current = prNormalizeGridCrop(seg.gridCrop);
+    seg.gridCrop = { ...current, aspect: prNormalizeCropAspect(aspect) };
+    const cell = this.getSelectedGridCell();
+    seg.gridCrop = prConstrainGridCropToAspect(seg.gridCrop, cell);
+    this.syncOutputSizeToCropAspect(seg.gridCrop.aspect);
+    this.syncCropInputs();
+    this.syncCropAspectButtons();
+    this.commitChanges(true);
+    this.renderCropEditor();
+    this.render();
+  }
+
+  syncOutputSizeToCropAspect(aspect) {
+    const normalized = prNormalizeCropAspect(aspect);
+    const widthWidget = this.node.widgets?.find(w => w.name === "custom_width");
+    const heightWidget = this.node.widgets?.find(w => w.name === "custom_height");
+    const widthInput = this.node.inputs?.find(i => i.name === "custom_width");
+    const heightInput = this.node.inputs?.find(i => i.name === "custom_height");
+    if (!widthWidget || !heightWidget || widthInput?.link || heightInput?.link) return;
+    const [width, height] = normalized === "portrait" ? [480, 832] : [832, 480];
+    if (Number(widthWidget.value) !== width) {
+      widthWidget.value = width;
+      if (widthWidget.callback) widthWidget.callback(width);
+    }
+    if (Number(heightWidget.value) !== height) {
+      heightWidget.value = height;
+      if (heightWidget.callback) heightWidget.callback(height);
+    }
   }
 
   resetSelectedGridCrop() {
     const seg = this.getSelectedStoryboardSegment();
     if (!seg) return;
-    seg.gridCrop = prDefaultSixGridCrop();
+    const aspect = prNormalizeCropAspect(seg.gridCrop?.aspect);
+    seg.gridCrop = { ...prDefaultSixGridCrop(), aspect };
+    seg.gridCrop = prConstrainGridCropToAspect(seg.gridCrop, this.getSelectedGridCell());
     this.commitChanges(true);
     this.syncCropInputs();
+    this.syncCropAspectButtons();
     this.renderCropEditor();
     this.render();
   }
@@ -2853,15 +2972,26 @@ class TimelineEditor {
     if (!show) return;
     this.ensureSelectedGridCrop();
     this.syncCropInputs();
+    this.syncCropAspectButtons();
     this.ensureSixGridPreviewImage().finally(() => this.renderCropEditor());
     this.renderCropEditor();
+  }
+
+  syncCropAspectButtons() {
+    if (!this.cropAspectButtons) return;
+    const seg = this.getSelectedStoryboardSegment();
+    const aspect = prNormalizeCropAspect(seg?.gridCrop?.aspect);
+    for (const [key, btn] of Object.entries(this.cropAspectButtons)) {
+      btn.classList.toggle("active", key === aspect);
+    }
   }
 
   syncCropInputs() {
     if (!this.cropFields) return;
     const seg = this.getSelectedStoryboardSegment();
     if (!seg) return;
-    const crop = prNormalizeGridCrop(seg.gridCrop);
+    const crop = prConstrainGridCropToAspect(seg.gridCrop, this.getSelectedGridCell());
+    seg.gridCrop = crop;
     const values = {
       left: crop.x * 100,
       top: crop.y * 100,
@@ -2901,12 +3031,13 @@ class TimelineEditor {
         bottom = 0;
       }
     }
-    seg.gridCrop = prNormalizeGridCrop({
+    seg.gridCrop = prConstrainGridCropToAspect({
       x: left,
       y: top,
       w: 1 - left - right,
       h: 1 - top - bottom,
-    });
+      aspect: prNormalizeCropAspect(seg.gridCrop?.aspect),
+    }, this.getSelectedGridCell());
     this.renderCropEditor();
     this.render();
     if (!skipCommit) {
@@ -2966,7 +3097,8 @@ class TimelineEditor {
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(cell.img, cell.x0, cell.y0, cell.w, cell.h, drawX, drawY, drawW, drawH);
 
-    const crop = prNormalizeGridCrop(cell.seg.gridCrop);
+    const crop = prConstrainGridCropToAspect(cell.seg.gridCrop, cell);
+    cell.seg.gridCrop = crop;
     const rx = drawX + crop.x * drawW;
     const ry = drawY + crop.y * drawH;
     const rw = crop.w * drawW;
@@ -3064,7 +3196,7 @@ class TimelineEditor {
       return;
     }
     const point = this.cropCanvasPoint(e);
-    const mode = this.cropHitTest(point, prNormalizeGridCrop(seg.gridCrop));
+    const mode = this.cropHitTest(point, prConstrainGridCropToAspect(seg.gridCrop, this.getSelectedGridCell()));
     this.cropCanvas.style.cursor = this.cropCursorForMode(mode);
   }
 
@@ -3105,6 +3237,7 @@ class TimelineEditor {
 
     const minSize = 0.05;
     let { x, y, w, h } = state.crop;
+    const aspect = prNormalizeCropAspect(state.crop.aspect);
     const dx = point.x - state.start.x;
     const dy = point.y - state.start.y;
 
@@ -3135,8 +3268,9 @@ class TimelineEditor {
       }
     }
 
-    seg.gridCrop = prNormalizeGridCrop({ x, y, w, h });
+    seg.gridCrop = prConstrainGridCropToAspect({ x, y, w, h, aspect }, this.getSelectedGridCell());
     this.syncCropInputs();
+    this.syncCropAspectButtons();
     this.renderCropEditor();
     this.render();
   }
@@ -3160,7 +3294,8 @@ class TimelineEditor {
     const sy2 = Math.round((row + 1) * img.naturalHeight / source.rows);
     const cellW = Math.max(1, sx2 - sx);
     const cellH = Math.max(1, sy2 - sy);
-    const crop = prNormalizeGridCrop(seg.gridCrop);
+    const crop = prConstrainGridCropToAspect(seg.gridCrop, { w: cellW, h: cellH });
+    seg.gridCrop = crop;
     const csx = sx + Math.round(cellW * crop.x);
     const csy = sy + Math.round(cellH * crop.y);
     const sw = Math.max(1, Math.round(cellW * crop.w));
