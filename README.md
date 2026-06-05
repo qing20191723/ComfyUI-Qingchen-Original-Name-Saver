@@ -4,6 +4,18 @@
 
 适用场景：你用 Easy-Use 的 `For循环` 或类似批量加载节点逐张处理原图，最后希望输出文件从 `ComfyUI_00001_.png` 这类通用命名，变成 `DSC07194.png`、`1.png`、`2.png` 这类原图名命名。
 
+## 仓库边界
+
+本仓库只维护 `清尘：按原图名保存图像` 这个 ComfyUI 自定义节点。
+
+原先临时放在这里的 ComfyUI 环境运维、工作流优化和节点补丁记录，已经迁移到私有仓库：
+
+```text
+qing20191723/ComfyUI-Qingchen-Ops-Knowledge
+```
+
+该私有仓库需要单独授权后才能访问。
+
 ## 下载与安装
 
 ### 方法一：下载 ZIP
@@ -91,5 +103,5 @@ DSC07194_003.png
 在本仓库根目录运行：
 
 ```powershell
-python -m unittest discover -s .\ComfyUI-Qingchen-Original-Name-Saver\tests
+python -m unittest discover -s .\tests
 ```
